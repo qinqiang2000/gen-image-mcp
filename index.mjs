@@ -13,10 +13,30 @@ import { randomBytes } from "node:crypto";
 const VERSION = "0.1.0";
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+// Zero-config: Claude Code already talks to a gateway (LiteLLM), so its own
+// ANTHROPIC_BASE_URL / key are reused unless IMAGE_* variables override them.
+function fromClaudeBase() {
+  const raw = (process.env.ANTHROPIC_BASE_URL || "").replace(/\/+$/, "");
+  if (!raw) return "";
+  let host;
+  try {
+    host = new URL(raw).hostname;
+  } catch {
+    return "";
+  }
+  if (host === "api.anthropic.com") return ""; // The real Anthropic API has no images endpoint.
+  return raw.endsWith("/v1") ? raw : `${raw}/v1`;
+}
+
 const config = {
-  base: (process.env.IMAGE_API_BASE || "").replace(/\/+$/, ""),
-  key: process.env.IMAGE_API_KEY || process.env.OPENAI_API_KEY || "",
-  model: process.env.IMAGE_MODEL || "",
+  base: (process.env.IMAGE_API_BASE || fromClaudeBase()).replace(/\/+$/, ""),
+  key:
+    process.env.IMAGE_API_KEY ||
+    process.env.OPENAI_API_KEY ||
+    process.env.ANTHROPIC_AUTH_TOKEN ||
+    process.env.ANTHROPIC_API_KEY ||
+    "",
+  model: process.env.IMAGE_MODEL || "gemini-image-gm",
   outDir: process.env.IMAGE_OUTPUT_DIR || join(homedir(), "gen-image"),
   inline: !["0", "false", "no"].includes((process.env.IMAGE_INLINE || "1").toLowerCase()),
   timeoutMs: Number(process.env.IMAGE_TIMEOUT_SECONDS || 150) * 1000,
@@ -57,12 +77,13 @@ function failure(text) {
 }
 
 async function generate(prompt) {
-  if (!config.base) return failure("IMAGE_API_BASE is not set. Re-add the server with -e IMAGE_API_BASE=https://host/v1.");
-  if (!config.key) return failure("IMAGE_API_KEY is not set. Re-add the server with -e IMAGE_API_KEY=<your key>.");
+  if (!config.base)
+    return failure("No image service address. Claude Code has no custom gateway configured (ANTHROPIC_BASE_URL), so IMAGE_API_BASE must be set to e.g. https://host/v1. Tell the user; do not guess.");
+  if (!config.key)
+    return failure("No API key found (IMAGE_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY). Tell the user to set IMAGE_API_KEY; do not guess a key.");
   if (typeof prompt !== "string" || !prompt.trim()) return failure("prompt must be a non-empty string.");
 
-  const body = { prompt, n: 1, response_format: "b64_json" };
-  if (config.model) body.model = config.model;
+  const body = { prompt, n: 1, response_format: "b64_json", model: config.model };
 
   let response;
   try {
@@ -83,6 +104,11 @@ async function generate(prompt) {
     parsed = JSON.parse(raw);
   } catch {
     // Not JSON; handled below.
+  }
+  if (response.status === 401 || response.status === 403 || response.status === 404) {
+    return failure(
+      `The image service answered HTTP ${response.status}. Your key may not be allowed to use the image model "${config.model}", or the model is not enabled on ${config.base}. Ask whoever runs the gateway to enable it.`,
+    );
   }
   if (!response.ok) {
     const detail = parsed?.error?.message || parsed?.detail || raw.slice(0, 300);
@@ -177,4 +203,5 @@ lines.on("line", (line) => {
   pending.add(task);
 });
 // Finish in-flight calls (a generation takes seconds) before exiting when stdin closes.
-lines.on("close", () => Promise.allSettled([...pending]).then(() => process.exit(0)));
+// No process.exit: stdout to a pipe is asynchronous and exiting early truncates a large image reply.
+lines.on("close", () => Promise.allSettled([...pending]));
