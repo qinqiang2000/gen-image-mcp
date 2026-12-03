@@ -10,16 +10,22 @@ check the result, and it is saved to disk so you can open it.
 
 ## Install
 
+One command. It downloads the single file, then registers it with Claude Code:
+
 ```bash
-claude mcp add gen-image --scope user \
+mkdir -p ~/.claude/mcp && curl -fsSL https://raw.githubusercontent.com/qinqiang2000/gen-image-mcp/main/index.mjs -o ~/.claude/mcp/gen-image-mcp.mjs \
+&& claude mcp add gen-image --scope user \
   -e IMAGE_API_BASE=https://your-host/v1 \
   -e IMAGE_API_KEY=sk-your-key \
   -e IMAGE_MODEL=your-image-model \
-  -- npx -y github:qinqiang2000/gen-image-mcp
+  -- node ~/.claude/mcp/gen-image-mcp.mjs
 ```
 
-Restart Claude Code, then ask: "draw an orange cat in a red scarf".
-Check the connection with `/mcp`.
+Restart Claude Code, then ask: "draw an orange cat in a red scarf". Check the connection with `/mcp`.
+To update, run the `curl` part again.
+
+Why not `npx github:...`? The first run fetches the repository, which can take about 30 seconds,
+the same as Claude Code's MCP connection timeout. Downloading the file once avoids that.
 
 ## Configuration
 
@@ -37,8 +43,7 @@ Check the connection with `/mcp`.
 - The key is read from the environment of the process that Claude Code starts, and is only
   sent to `IMAGE_API_BASE`. Nothing else is contacted.
 - Needs an endpoint that returns `b64_json`. Endpoints that only return URLs are not supported.
-- `npx github:...` fetches the latest default branch. Pin a commit or tag to freeze it:
-  `npx -y github:qinqiang2000/gen-image-mcp#v0.1.0`.
+- The `curl` URL points at the `main` branch. Replace `main` with a tag or commit to freeze a version.
 - Generation takes 10 to 30 seconds, and some prompts are declined by the model; the error
   text from the service is shown to you.
 
