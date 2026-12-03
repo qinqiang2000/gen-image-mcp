@@ -14,11 +14,10 @@ Tell Claude Code (CLI or desktop app):
 
 > Install the image tool from https://github.com/qinqiang2000/gen-image-mcp, following its INSTALL.md.
 
-It downloads one file and registers it. No key to look up: the tool reuses the gateway address and
-key that Claude Code already uses (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`).
-Restart Claude Code, then ask: "draw an orange cat in a red scarf".
+- **Standard CLI / standard Claude Desktop** (where `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` are in the process environment): no key needed — it reuses the gateway address and key Claude Code already uses. Restart Claude Code, then ask: "draw an orange cat in a red scarf".
+- **Hosted-auth Claude Desktop (e.g. 3P / gateway-managed builds)** or a separate image service: the host does not pass its auth token into child MCP server processes, and custom user MCP servers in `~/.claude.json` may be blocked by `strictPluginOnlyCustomization`. Pass `-e IMAGE_API_KEY=sk-...` (and `-e IMAGE_API_BASE=...` if needed) during setup, or store the key in macOS Keychain and invoke the script directly.
 
-Manual install, same result:
+Manual install (CLI / standard Desktop):
 
 ```bash
 mkdir -p ~/.claude/mcp && curl -fsSL https://raw.githubusercontent.com/qinqiang2000/gen-image-mcp/main/index.mjs -o ~/.claude/mcp/gen-image-mcp.mjs \
@@ -28,7 +27,7 @@ mkdir -p ~/.claude/mcp && curl -fsSL https://raw.githubusercontent.com/qinqiang2
 To update, run the `curl` part again. Why not `npx github:...`? Its first run fetches the repository,
 which took about 30 seconds in testing, the same as Claude Code's MCP connection timeout.
 
-Using a different image service than the one Claude Code talks to? Add
+Using a different image service (or a hosted-auth Desktop build where the token is not in env)? Add
 `-e IMAGE_API_BASE=https://host/v1 -e IMAGE_API_KEY=sk-... -e IMAGE_MODEL=...` to the `claude mcp add` command.
 
 ## Configuration
@@ -36,7 +35,7 @@ Using a different image service than the one Claude Code talks to? Add
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
 | `IMAGE_API_BASE` | no | `ANTHROPIC_BASE_URL` + `/v1` | Base URL ending in `/v1`, without `/images/generations`. Ignored default when Claude Code talks to api.anthropic.com |
-| `IMAGE_API_KEY` | no | `ANTHROPIC_AUTH_TOKEN`, else `ANTHROPIC_API_KEY` | Bearer key (`OPENAI_API_KEY` is also read first) |
+| `IMAGE_API_KEY` | no | `ANTHROPIC_AUTH_TOKEN`, else `ANTHROPIC_API_KEY` | Bearer key (`OPENAI_API_KEY` is also read first). Required when the host manages auth without exporting a token env var |
 | `IMAGE_MODEL` | no | `gemini-image-gm` | Model name sent in the request |
 | `IMAGE_OUTPUT_DIR` | no | `~/gen-image` | Where pictures are saved |
 | `IMAGE_INLINE` | no | `1` | `0` returns only the file path, not the picture |
@@ -46,6 +45,7 @@ Using a different image service than the one Claude Code talks to? Add
 
 - The key is read from the environment of the process that Claude Code starts, and is only
   sent to `IMAGE_API_BASE`. Nothing else is contacted.
+- In Claude Desktop builds launched with `strictPluginOnlyCustomization: ["mcp"]` (e.g. 3P enterprise/gateway builds), user-level MCP servers in `~/.claude.json` are not loaded into the Code tab. In those builds, either install it as a plugin/extension or invoke `~/.claude/mcp/gen-image-mcp.mjs` over stdio with `IMAGE_API_KEY`.
 - Needs an endpoint that returns `b64_json`. Endpoints that only return URLs are not supported.
 - The `curl` URL points at the `main` branch. Replace `main` with a tag or commit to freeze a version.
 - Generation takes 10 to 30 seconds, and some prompts are declined by the model; the error
