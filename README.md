@@ -5,8 +5,10 @@ MCP server (Node 18+) that calls any OpenAI-compatible `POST /images/generations
 endpoint, such as a LiteLLM proxy.
 
 Claude Code can only exchange text with a model, so a chat model cannot hand back a picture.
-This server adds one tool, `generate_image`. The picture is shown to the model, so it can
-check the result, and it is saved to disk so you can open it.
+This server adds one tool, `generate_image`, supporting both **text-to-image** (`prompt`) and
+**image-to-image editing / translation** (`prompt` + optional `input_images` local file paths,
+sent as inline base64 `image` / `images` in `POST /images/generations`). The picture is shown to
+the model, so it can check the result, and it is saved to disk so you can open it.
 
 ## Install
 
@@ -45,7 +47,7 @@ Using a different image service (or a hosted-auth Desktop build where the token 
 
 - The key is read from the environment of the process that Claude Code starts, and is only
   sent to `IMAGE_API_BASE`. Nothing else is contacted.
-- In Claude Desktop builds launched with `strictPluginOnlyCustomization: ["mcp"]` (e.g. 3P enterprise/gateway builds), user-level MCP servers in `~/.claude.json` are not loaded into the Code tab. In those builds, either install it as a plugin/extension or invoke `~/.claude/mcp/gen-image-mcp.mjs` over stdio with `IMAGE_API_KEY`.
+- In Claude Desktop builds launched with `strictPluginOnlyCustomization: ["mcp"]` (e.g. 3P enterprise/gateway builds), user-level MCP servers in `~/.claude.json` are not loaded into the Code tab. In those builds, either install a user-global Skill under `~/.claude/skills/gen-image/` (which works across all directories) or invoke `~/.claude/mcp/gen-image-mcp.mjs` over stdio with `IMAGE_API_KEY`.
 - Needs an endpoint that returns `b64_json`. Endpoints that only return URLs are not supported.
 - The `curl` URL points at the `main` branch. Replace `main` with a tag or commit to freeze a version.
 - Generation takes 10 to 30 seconds, and some prompts are declined by the model; the error

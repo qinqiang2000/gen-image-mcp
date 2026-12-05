@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 // gen-image-mcp: a zero-dependency MCP server (stdio) with one tool, generate_image.
 // It calls any OpenAI-compatible POST {IMAGE_API_BASE}/images/generations endpoint
-// (LiteLLM, a gateway, or OpenAI itself) and returns the picture to the model and
-// the path of the saved file to the user.
+// (LiteLLM, a gateway, or OpenAI itself) and supports optional reference images
+// (input_images) for image-to-image editing / translation.
 
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { randomBytes } from "node:crypto";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const MAX_INPUT_IMAGES = 4;
+const MAX_INPUT_IMAGE_BYTES = 10 * 1024 * 1024;
 
 // Zero-config: Claude Code already talks to a gateway (LiteLLM), so its own
 // ANTHROPIC_BASE_URL / key are reused unless IMAGE_* variables override them.
@@ -45,12 +47,20 @@ const config = {
 const TOOL = {
   name: "generate_image",
   description:
-    "Generate one image from a text description and save it to disk. " +
-    "Returns the picture and the file path. Takes 10-30 seconds. " +
-    "Describe subject, style and composition in the prompt.",
+    "Generate or edit one image and save it to disk. " +
+    "Pass prompt alone for text-to-image, or include input_images (local file paths) for image-to-image editing / translation. " +
+    "Returns the picture and the file path. Takes 10-30 seconds.",
   inputSchema: {
     type: "object",
-    properties: { prompt: { type: "string", description: "What the image should show." } },
+    properties: {
+      prompt: { type: "string", description: "What the image should show, or how to edit the input image(s)." },
+      input_images: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: MAX_INPUT_IMAGES,
+        description: "Optional local file paths to reference image(s) (PNG, JPEG, WebP, or GIF) for image-to-image editing.",
+      },
+    },
     required: ["prompt"],
     additionalProperties: false,
   },
@@ -76,14 +86,51 @@ function failure(text) {
   return { isError: true, content: [{ type: "text", text }] };
 }
 
-async function generate(prompt) {
+async function encodeInputImages(paths) {
+  if (paths === undefined || paths === null) return [];
+  if (!Array.isArray(paths)) throw new Error("input_images must be an array of local file paths.");
+  if (paths.length > MAX_INPUT_IMAGES) {
+    throw new Error(`At most ${MAX_INPUT_IMAGES} input_images are supported.`);
+  }
+  const encoded = [];
+  for (const rawPath of paths) {
+    if (typeof rawPath !== "string" || !rawPath.trim()) {
+      throw new Error("Each entry in input_images must be a non-empty file path.");
+    }
+    const bytes = await readFile(rawPath.trim());
+    if (bytes.length > MAX_INPUT_IMAGE_BYTES) {
+      throw new Error(`Input image "${rawPath}" exceeds 10 MiB.`);
+    }
+    const kind = sniff(bytes);
+    if (!kind) {
+      throw new Error(`Input image "${rawPath}" is not a valid PNG, JPEG, WebP, or GIF image.`);
+    }
+    encoded.push(`data:${kind[0]};base64,${bytes.toString("base64")}`);
+  }
+  return encoded;
+}
+
+async function generate(args) {
   if (!config.base)
     return failure("No image service address. Claude Code has no custom gateway configured (ANTHROPIC_BASE_URL), so IMAGE_API_BASE must be set to e.g. https://host/v1. Tell the user; do not guess.");
   if (!config.key)
     return failure("No API key found (IMAGE_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY). Tell the user to set IMAGE_API_KEY; do not guess a key.");
+  const prompt = args?.prompt;
   if (typeof prompt !== "string" || !prompt.trim()) return failure("prompt must be a non-empty string.");
 
+  let dataUris = [];
+  try {
+    dataUris = await encodeInputImages(args?.input_images);
+  } catch (error) {
+    return failure(`Invalid input_images: ${error?.message || error}`);
+  }
+
   const body = { prompt, n: 1, response_format: "b64_json", model: config.model };
+  if (dataUris.length === 1) {
+    body.image = dataUris[0];
+  } else if (dataUris.length > 1) {
+    body.images = dataUris;
+  }
 
   let response;
   try {
@@ -176,7 +223,7 @@ async function handle(message) {
           send({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool: ${params?.name}` } });
           return;
         }
-        send({ jsonrpc: "2.0", id, result: await generate(params?.arguments?.prompt) });
+        send({ jsonrpc: "2.0", id, result: await generate(params?.arguments) });
         return;
       }
       default:

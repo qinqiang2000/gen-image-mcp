@@ -39,8 +39,9 @@ only if a step says so.
      In hosted 3P desktop builds that enforce `strictPluginOnlyCustomization: ["mcp"]`,
      user-level MCP servers registered in `~/.claude.json` are ignored by the desktop Code tab
      even after restarting the app (they still work in the `claude` CLI). Inform the user of
-     this if detected, and note that in that desktop build the script can still be invoked
-     directly via Node with `IMAGE_API_KEY` (e.g. read from macOS Keychain).
+     this if detected, and set up a user-global Skill under `~/.claude/skills/gen-image/`
+     (which desktop builds DO load across all working directories) that calls the local script
+     or `~/.claude/mcp/gen-image-mcp.mjs` with `IMAGE_API_KEY`.
 
 4. Verify: run `claude mcp list` and confirm `gen-image` is listed as connected.
 
