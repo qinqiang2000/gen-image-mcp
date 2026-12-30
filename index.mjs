@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// gen-image-mcp: a zero-dependency MCP server (stdio) with one tool, generate_image.
+// gen-image-mcp: a zero-dependency MCP server (stdio) for image editing and resumable video generation.
 // It calls any OpenAI-compatible POST {IMAGE_API_BASE}/images/generations endpoint
 // (LiteLLM, a gateway, or OpenAI itself) and supports optional reference images
 // (input_images) for image-to-image editing / translation.
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { randomBytes } from "node:crypto";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_INPUT_IMAGES = 4;
 const MAX_INPUT_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -193,6 +193,112 @@ async function generate(args) {
   return { content };
 }
 
+const VIDEO_TOOLS = [
+  {
+    name: "generate_video",
+    description: "Submit ONE Gemini video. Use 9:16 for portrait/phone or 16:9 for landscape. " +
+      "If pending, call get_video with the returned video_id, never resubmit. Only send a reference photo explicitly chosen by the user.",
+    inputSchema: { type: "object", properties: {
+      prompt: { type: "string", minLength: 1, maxLength: 4000 },
+      aspect_ratio: { type: "string", enum: ["16:9", "9:16"], default: "16:9" },
+      image_path: { type: "string", description: "Optional absolute path to the user's chosen reference image." },
+    }, required: ["prompt"], additionalProperties: false },
+  },
+  {
+    name: "get_video",
+    description: "Resume an existing Gemini video job, wait briefly, and save the finished MP4. Never generates another video.",
+    inputSchema: { type: "object", properties: {
+      video_id: { type: "string", pattern: "^video_[0-9a-f]{32}$" },
+    }, required: ["video_id"], additionalProperties: false },
+  },
+];
+const videoId = /^video_[0-9a-f]{32}$/;
+const videoHeaders = { authorization: `Bearer ${config.key}`, "x-video-model": "gemini-video-gm" };
+const textResult = text => ({ content: [{ type: "text", text }] });
+
+async function reference(path) {
+  if (typeof path !== "string" || !isAbsolute(path)) return null;
+  const file = await open(path, "r");
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > 10 * 1024 * 1024) return null;
+    const bytes = await file.readFile();
+    const kind = sniff(bytes);
+    return kind ? `data:${kind[0]};base64,${bytes.toString("base64")}` : null;
+  } finally { await file.close(); }
+}
+
+async function saveVideo(id) {
+  const res = await fetch(`${config.base}/videos/${id}/content`, {
+    headers: videoHeaders, redirect: "error", signal: AbortSignal.timeout(30000),
+  });
+  if (res.status !== 200 || res.headers.get("content-type")?.split(";")[0] !== "video/mp4")
+    throw new Error("not a video");
+  const chunks = [];
+  let n = 0;
+  for await (const chunk of res.body) {
+    n += chunk.length;
+    if (n > 64 * 1024 * 1024) throw new Error("video too large");
+    chunks.push(chunk);
+  }
+  const bytes = Buffer.concat(chunks);
+  if (bytes.toString("ascii", 4, 8) !== "ftyp") throw new Error("invalid MP4");
+  const dir = process.env.VIDEO_OUTPUT_DIR || join(homedir(), "gen-video");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const location = join(dir, `${id}-${randomBytes(3).toString("hex")}.mp4`);
+  await writeFile(location, bytes, { flag: "wx", mode: 0o600 });
+  return location;
+}
+
+async function videoCall(name, args = {}) {
+  if (!config.base || !config.key) return failure("Configure IMAGE_API_BASE and IMAGE_API_KEY for the video gateway.");
+  const submit = name === "generate_video";
+  let id = submit ? undefined : args.video_id;
+  if (!submit && (typeof id !== "string" || !videoId.test(id))) return failure("Invalid video_id.");
+  let body;
+  if (submit) {
+    const { prompt, aspect_ratio = "16:9", image_path } = args;
+    if (typeof prompt !== "string" || !prompt.trim() || !["16:9", "9:16"].includes(aspect_ratio))
+      return failure("Provide a prompt and choose 16:9 or 9:16.");
+    body = { model: "gemini-video-gm", prompt, aspect_ratio };
+    if (image_path !== undefined) {
+      body.image = await reference(image_path).catch(() => null);
+      if (!body.image) return failure("Choose a readable PNG, JPEG, GIF or WebP image (up to 10 MiB). Nothing submitted.");
+    }
+  }
+  const deadline = Date.now() + 21000;
+  try {
+    for (;;) {
+      const res = await fetch(`${config.base}/videos${id ? `/${id}` : ""}`, {
+        method: id ? "GET" : "POST", redirect: "error", signal: AbortSignal.timeout(9000),
+        headers: id ? videoHeaders : { ...videoHeaders, "content-type": "application/json", "idempotency-key": randomBytes(16).toString("hex") },
+        body: id ? undefined : JSON.stringify(body),
+      });
+      const job = await res.json();
+      if (res.status === 429 && videoId.test(job?.error?.video_id))
+        return failure(`One video is already running. No new job was started. Resume get_video with video_id=${job.error.video_id}.`);
+      if (!res.ok) return failure(`Video service HTTP ${res.status}. ` + (id ? `Only retry get_video with video_id=${id}.` :
+        res.status === 429 ? "Video slots are busy. Try later." : "Check video access. Do not automatically resubmit."));
+      if (typeof job.id !== "string" || !videoId.test(job.id) || (id && id !== job.id)) throw new Error("invalid job");
+      id = job.id;
+      if (job.status === "completed") return textResult(`Video saved to ${await saveVideo(id)} (${job.size}, MP4).`);
+      if (job.status === "failed") {
+        const reason = { video_quota_exhausted: "Video quota exhausted. Wait for reset.",
+          video_refused: "Video generation declined.", video_busy: "No available paid video slot. Try later.",
+          video_timeout: "Timed out. Upstream status unknown.", aspect_ratio_mismatch: "Generated dimensions did not match the requested orientation." };
+        return failure(`${reason[job.error?.code] || "Video generation failed."} Do not automatically submit again.`);
+      }
+      if (!["queued", "in_progress"].includes(job.status)) throw new Error("unknown status");
+      const delay = Math.max(5, Number(res.headers.get("retry-after")) || 10) * 1000;
+      if (Date.now() + delay > deadline) return textResult(`Video pending. Continue with get_video, video_id=${id}. Do not submit again.`);
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  } catch {
+    return failure(id ? `Video check or download interrupted. Retry get_video with video_id=${id}.` :
+      "Video submission status unknown. Do not automatically submit again.");
+  }
+}
+
 async function handle(message) {
   const { id, method, params } = message;
   const isRequest = id !== undefined && id !== null;
@@ -216,9 +322,13 @@ async function handle(message) {
         if (isRequest) send({ jsonrpc: "2.0", id, result: {} });
         return;
       case "tools/list":
-        send({ jsonrpc: "2.0", id, result: { tools: [TOOL] } });
+        send({ jsonrpc: "2.0", id, result: { tools: [TOOL, ...VIDEO_TOOLS] } });
         return;
       case "tools/call": {
+        if (VIDEO_TOOLS.some(tool => tool.name === params?.name)) {
+          send({ jsonrpc: "2.0", id, result: await videoCall(params.name, params.arguments) });
+          return;
+        }
         if (params?.name !== TOOL.name) {
           send({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool: ${params?.name}` } });
           return;

@@ -1,7 +1,7 @@
 {
   "name": "gen-image-mcp",
-  "version": "0.1.0",
-  "description": "Zero-dependency MCP server that gives Claude Code an image generation tool, backed by any OpenAI-compatible /images/generations endpoint.",
+  "version": "0.3.0",
+  "description": "Zero-dependency MCP server that gives Claude Code image generation and resumable Gemini video tools.",
   "type": "module",
   "bin": { "gen-image-mcp": "./index.mjs" },
   "files": ["index.mjs"],

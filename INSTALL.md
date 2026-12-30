@@ -1,53 +1,49 @@
-# Install instructions for an AI agent
+# Install or upgrade gen-image-mcp 0.3.0
 
-You are Claude Code (CLI or desktop app). The user asked you to install the image
-generation tool from this repository. Do these steps yourself, in order. Ask the user
-only if a step says so.
+This single Node.js server provides `generate_image`, `generate_video` and `get_video`.
+Video needs a compatible gateway and separately granted access. Installation does not grant access.
+Never ask the user to paste credentials into chat. Never print keys or write them into the downloaded file.
 
-1. Download the server file. Run:
+1. Check `node --version` (18+). Check whether the client permits user MCP servers. If blocked by
+   `strictPluginOnlyCustomization`, do not bypass the policy or register a blocked server. Explain the
+   restriction and use an administrator-approved integration only.
+2. Check the existing registration and file before making changes. If an existing installation has
+   custom Keychain logic or other local edits, preserve that integration; do not blindly replace it.
+   For a fresh install or a standard upgrade, download the pinned release, verify it, and back up the old file:
 
    ```bash
-   mkdir -p ~/.claude/mcp && curl -fsSL https://raw.githubusercontent.com/qinqiang2000/gen-image-mcp/main/index.mjs -o ~/.claude/mcp/gen-image-mcp.mjs
+   set -e
+   dest="$HOME/.claude/mcp/gen-image-mcp.mjs"
+   mkdir -p "$HOME/.claude/mcp"
+   work=$(mktemp -d "$HOME/.claude/mcp/download.XXXXXXXX")
+   curl -fsSL https://raw.githubusercontent.com/qinqiang2000/gen-image-mcp/v0.3.0/index.mjs -o "$work/index.mjs"
+   expected=fd4946ccd05312836e19c47bc30f7a80c29cbcbbf9ca82695f56764c58593c1c
+   node -e 'const fs=require("node:fs"),crypto=require("node:crypto"); if(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex")!==process.argv[2])process.exit(1)' "$work/index.mjs" "$expected"
+   node --check "$work/index.mjs"
+   if [ -f "$dest" ]; then cp -p "$dest" "$dest.bak.$(date +%s)"; fi
+   mv "$work/index.mjs" "$dest"
+   rmdir "$work"
    ```
 
-2. Check Node.js 18 or newer: `node --version`. If it is missing or older, tell the user to
-   install Node.js and stop.
+3. Reuse the configured gateway URL and credentials. If `gen-image` is already registered with this
+   file, keep its configuration and skip registration. Otherwise run:
 
-3. Check whether an API key is available in the current environment (`IMAGE_API_KEY`,
-   `OPENAI_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or `ANTHROPIC_API_KEY`) and whether this
-   session is running inside a hosted-auth / `strictPluginOnlyCustomization` desktop build:
+   ```bash
+   claude mcp add gen-image --scope user -- node ~/.claude/mcp/gen-image-mcp.mjs
+   ```
 
-   - **If a key env var is present (typical CLI or standard desktop app)**:
-     Register the server without `-e` options:
-     ```bash
-     claude mcp add gen-image --scope user -- node ~/.claude/mcp/gen-image-mcp.mjs
-     ```
-     The server reuses `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`.
-     Only if the user says they use a different image service, add
-     `-e IMAGE_API_BASE=https://host/v1 -e IMAGE_API_KEY=... -e IMAGE_MODEL=...`.
+   The MCP process needs `IMAGE_API_BASE` (ending in `/v1`) or `ANTHROPIC_BASE_URL` and a matching
+   `IMAGE_API_KEY` or existing compatible gateway credential. Check only whether variables are set.
+   If the host does not export credentials, use a secure local environment or approved Keychain wrapper
+   to inject `IMAGE_API_KEY`; the stock script does not read the Keychain directly.
 
-   - **If no key env var is present (e.g. Claude Desktop with host-managed auth, where
-     `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` is set and token env vars are omitted)**:
-     Ask the user for their gateway/image API key (or ask them to save it to macOS Keychain),
-     then pass `-e IMAGE_API_KEY=...` (and `-e IMAGE_API_BASE=...` if `ANTHROPIC_BASE_URL` is unset)
-     when registering:
-     ```bash
-     claude mcp add gen-image --scope user -e IMAGE_API_KEY="<key>" -- node ~/.claude/mcp/gen-image-mcp.mjs
-     ```
+4. Run `claude mcp list` and confirm `gen-image` is connected. Restart the client to reload tools.
+   Confirm that all three tools are available without generating billable media.
+   Images are saved under `~/gen-image` by default.
 
-   - **Note on Desktop builds with `strictPluginOnlyCustomization: ["mcp"]`**:
-     In hosted 3P desktop builds that enforce `strictPluginOnlyCustomization: ["mcp"]`,
-     user-level MCP servers registered in `~/.claude.json` are ignored by the desktop Code tab
-     even after restarting the app (they still work in the `claude` CLI). Inform the user of
-     this if detected, and set up a user-global Skill under `~/.claude/skills/gen-image/`
-     (which desktop builds DO load across all working directories) that calls the local script
-     or `~/.claude/mcp/gen-image-mcp.mjs` with `IMAGE_API_KEY`.
-
-4. Verify: run `claude mcp list` and confirm `gen-image` is listed as connected.
-
-5. Tell the user: in CLI or standard desktop builds, the tool becomes available after they
-   restart Claude Code (desktop app: quit and reopen), then they can say "draw a ..." and
-   the picture is saved under `~/gen-image`. If the first picture fails with HTTP 401, 403
-   or 404, the image model is not enabled for their key; tell them to ask the gateway admin.
+For video-enabled gateways, the same server exposes `generate_video` and `get_video`.
+Use `16:9` for landscape or `9:16` for phone/portrait; only pass an `image_path` the user selected for upload.
+When a job is pending, use `get_video` with its existing ID instead of creating another.
+Video files go to `~/gen-video` unless `VIDEO_OUTPUT_DIR` is set. Do not run a billable generation as an install check.
 
 Do not print or log the user's key at any point.
