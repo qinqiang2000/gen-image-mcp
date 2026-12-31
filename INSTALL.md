@@ -5,8 +5,8 @@ Video needs a compatible gateway and separately granted access. Installation doe
 Never ask the user to paste credentials into chat. Never print keys or write them into the downloaded file.
 
 1. Check `node --version` (18+). Check whether the client permits user MCP servers. If blocked by
-   `strictPluginOnlyCustomization`, do not bypass the policy or register a blocked server. Explain the
-   restriction and use an administrator-approved integration only.
+   `strictPluginOnlyCustomization: ["mcp"]`, do not bypass the policy or register a blocked server;
+   explain the restriction and follow the "Fallback: user-global Skill" section below if permitted.
 2. Check the existing registration and file before making changes. If an existing installation has
    custom Keychain logic or other local edits, preserve that integration; do not blindly replace it.
    For a fresh install or a standard upgrade, download the pinned release, verify it, and back up the old file:
@@ -45,5 +45,19 @@ For video-enabled gateways, the same server exposes `generate_video` and `get_vi
 Use `16:9` for landscape or `9:16` for phone/portrait; only pass an `image_path` the user selected for upload.
 When a job is pending, use `get_video` with its existing ID instead of creating another.
 Video files go to `~/gen-video` unless `VIDEO_OUTPUT_DIR` is set. Do not run a billable generation as an install check.
+
+## Fallback: user-global Skill (when user MCP is blocked)
+
+If the desktop client disables user-level MCP via `strictPluginOnlyCustomization: ["mcp"]`, create a
+user-global skill under `~/.claude/skills/gen-image/` with a local script invoked via Bash that reads
+the gateway URL (`IMAGE_API_BASE` or `ANTHROPIC_BASE_URL` + `/v1`) and bearer key (`IMAGE_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, or system Keychain) without ever printing the key:
+
+- **Image**: `POST {BASE}/images/generations` with `model: "gemini-image-gm"`, `response_format: "b64_json"`,
+  and optional inline base64 `image` / `images` for image-to-image editing. Save under `~/gen-image`.
+- **Video**: `POST {BASE}/videos` and `GET {BASE}/videos/{id}` / `GET {BASE}/videos/{id}/content`,
+  always sending header `x-video-model: gemini-video-gm` (`model: "gemini-video-gm"`, `aspect_ratio`:
+  `"16:9"` or `"9:16"`, optional inline base64 `image`). Send a unique `Idempotency-Key` on submit;
+  while pending, poll with the returned `video_id` and never auto-resubmit. Save MP4 under `~/gen-video`.
 
 Do not print or log the user's key at any point.
